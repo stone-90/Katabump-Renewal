@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import os
+import re
 import json
 import time
 import subprocess
@@ -12,6 +13,34 @@ TG_CHAT_ID   = os.environ.get("TG_CHAT_ID") or ""
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""
 
 BASE_URL = "https://dashboard.katabump.com"
+
+
+def mask_email(email: str) -> str:
+    """邮箱打码：仓库是公开的，日志/通知里都不输出完整邮箱"""
+    if not email:
+        return "未知"
+    if '@' in email:
+        name, domain = email.split('@', 1)
+        if len(name) > 4:
+            return f"{name[:2]}****{name[-2:]}@{domain}"
+        return f"{name[:1]}****@{domain}"
+    return email[:2] + '****'
+
+
+def mask_ip(ip: str) -> str:
+    """IP 打码：出口 IP 即代理服务器 IP，不在公开日志里完整输出"""
+    ip = (ip or "").strip()
+    parts = ip.split(".")
+    if len(parts) == 4:
+        return f"{parts[0]}.{parts[1]}.*.*"
+    return "***" if ip else "未知"
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name) or default))
+    except ValueError:
+        return default
 
 def load_accounts():
     raw = os.environ.get("USERS_JSON", "")
@@ -44,15 +73,7 @@ def send_tg_message(status_icon, status_text, time_left=""):
         return
     local_time = time.gmtime(time.time() + 8 * 3600)
     current_time_str = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
-    email = CURRENT_EMAIL
-    if '@' in email:
-        name, domain = email.split('@', 1)
-        if len(name) > 4:
-            masked_email = f"{name[:2]}****{name[-2:]}@{domain}"
-        else:
-            masked_email = f"{name}@{domain}"
-    else:
-        masked_email = (email[:2] + '****') if email else "未知"
+    masked_email = mask_email(CURRENT_EMAIL)
     detail = (time_left or "").strip()
     text = (
         f"🇫🇷 katabump 续期通知\n\n"
@@ -166,22 +187,35 @@ _IFRAME_MAP_JS = """
 })()
 """
 
+_FILL_INPUT_JS = """
+var el = document.querySelector(arguments[0]);
+if (!el) return false;
+var d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+if (d && d.set) { d.set.call(el, arguments[1]); } else { el.value = arguments[1]; }
+el.dispatchEvent(new Event('input', { bubbles: true }));
+el.dispatchEvent(new Event('change', { bubbles: true }));
+return true;
+"""
+
 def js_fill_input(sb, selector: str, text: str):
-    safe_text = text.replace('\\', '\\\\').replace('"', '\\"')
-    sb.execute_script(f"""
-    (function(){{
-        var el = document.querySelector('{selector}');
-        if (!el) return;
-        var nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-        if (nativeInputValueSetter) {{
-            nativeInputValueSetter.call(el, "{safe_text}");
-        }} else {{
-            el.value = "{safe_text}";
-        }}
-        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-    }})()
-    """)
+    # 通过参数传值，不做字符串拼接，密码里含引号/换行/反斜杠也不会出错
+    sb.execute_script(_FILL_INPUT_JS, selector, text)
+
+_BLANK_EMAIL_JS = """
+document.querySelectorAll('input[name="email"], input[name="Email"]')
+    .forEach(function(e){ e.value = ''; });
+"""
+
+def _safe_screenshot(sb, name: str):
+    """截图前清空邮箱输入框，避免截图里出现账号"""
+    try:
+        sb.execute_script(_BLANK_EMAIL_JS)
+    except Exception:
+        pass
+    try:
+        sb.save_screenshot(name)
+    except Exception:
+        pass
 
 def _activate_window():
     for cls in ["chrome", "chromium", "Chromium", "Chrome", "google-chrome"]:
@@ -207,34 +241,6 @@ def _xdotool_click(x: int, y: int):
         subprocess.run(["xdotool", "click", "1"], timeout=2, stderr=subprocess.DEVNULL)
     except Exception:
         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
-
-def _restart_proxy():
-    return  # single self-hosted node: retry uses a fresh browser, no proxy restart
-    if not os.path.exists("sing-box"):
-        print("  （本环境无 sing-box 可执行文件，跳过代理节点切换）")
-        return
-    print("\n🔄 重启 sing-box 以切换代理节点...")
-    subprocess.run(["pkill", "-9", "-f", "sing-box"], capture_output=True)
-    time.sleep(2)
-    log = open("singbox.log", "ab")
-    try:
-        subprocess.Popen(
-            ["./sing-box", "run", "-c", "config.json"],
-            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-        )
-    finally:
-        log.close()
-    time.sleep(26)
-    try:
-        with open("singbox.log", "rb") as f:
-            lines = f.read().decode("utf-8", "ignore").splitlines()
-        shown = 0
-        for ln in lines[-40:]:
-            if ("urltest" in ln or "selected" in ln or "node-" in ln) and shown < 5:
-                print("   sing-box:", ln.strip())
-                shown += 1
-    except Exception:
-        pass
 
 def _switch_to_turnstile_frame(sb):
     try:
@@ -404,7 +410,7 @@ def login(sb, email, password) -> bool:
             print("❌ 页面未加载出登录表单")
             print(f"  当前 URL: {sb.get_current_url()}")
             print(f"  当前标题: {sb.get_title() or ''}")
-            sb.save_screenshot("login_load_fail.png")
+            _safe_screenshot(sb, "login_load_fail.png")
             return False
     print("🍪 关闭可能的 Cookie 弹窗...")
     try:
@@ -432,7 +438,7 @@ def login(sb, email, password) -> bool:
     if ts_found:
         if not handle_turnstile(sb):
             print("❌ 登录界面的 Turnstile 验证失败")
-            sb.save_screenshot("login_turnstile_fail.png")
+            _safe_screenshot(sb, "login_turnstile_fail.png")
             return False
     else:
         print("ℹ️ 未检测到 Turnstile")
@@ -451,7 +457,7 @@ def login(sb, email, password) -> bool:
         print(f"✅ 登录成功！(URL: {sb.get_current_url()}, Title: {page_title})")
         return True
     print(f"❌ 登录失败，页面未跳转到账户页。(URL: {sb.get_current_url()}, Title: {page_title})")
-    sb.save_screenshot("login_failed.png")
+    _safe_screenshot(sb, "login_failed.png")
     return False
 
 def _read_alert(sb):
@@ -461,26 +467,22 @@ def _read_alert(sb):
     except Exception:
         return ""
 
-def _goto_server_detail(sb) -> bool:
-    print("\n🖥️  正在进入服务器续期页...")
-    time.sleep(5)
-    alert_text = _read_alert(sb)
-    if alert_text and "can't renew" in alert_text.lower():
-        print(f"ℹ️  页面顶部提示: {alert_text}")
-        send_tg_message("ℹ️", "⚠️ 未到续期时间", alert_text)
-        return False
-    see_link = None
+def _collect_server_links(sb):
+    """收集面板上所有服务器的 /servers/edit?id= 链接（去重、保持顺序）"""
+    hrefs = []
     try:
-        see_link = sb.find_element('a[href*="/servers/edit?id="]', timeout=10)
-        print(f"✅ 找到链接: {see_link.get_attribute('href')}")
+        sb.wait_for_element('a[href*="/servers/edit?id="]', timeout=10)
+        for a in sb.find_elements('a[href*="/servers/edit?id="]'):
+            h = a.get_attribute("href") or ""
+            if h and h not in hrefs:
+                hrefs.append(h)
     except Exception:
-        print("❌ 未找到 /servers/edit?id= 链接")
-        sb.save_screenshot("servers_page_fail.png")
-        return False
-    see_link.click()
-    time.sleep(5)
-    print(f"📄 当前页面: {sb.get_current_url()}")
-    return True
+        pass
+    return hrefs
+
+def _server_label(href: str) -> str:
+    m = re.search(r"id=(\d+)", href or "")
+    return f"#{m.group(1)}" if m else "#?"
 
 def _open_renew_modal(sb) -> bool:
     print("\n🔄 查找 Renew 按钮...")
@@ -563,7 +565,8 @@ def _confirm_second_renew(sb):
     print("⏳ 等待 30 秒（被动 ALTCHA 自动验证中）...")
     time.sleep(30)
 
-def _check_renew_result(sb):
+def _check_renew_result(sb, label: str) -> bool:
+    """返回 True 表示续期成功或未到续期时间；False 表示结果未确认/失败"""
     print("\n📋 检查续期结果...")
     alert_text = _read_alert(sb)
     if not alert_text:
@@ -573,28 +576,65 @@ def _check_renew_result(sb):
         print(f"📩 页面提示: {alert_text}")
         low = alert_text.lower()
         if "can't renew" in low or "unable" in low:
-            send_tg_message("⏳", "未到续期时间", alert_text)
-        elif any(kw in low for kw in ("renewed", "success", "extended")):
-            send_tg_message("✅", "续期成功", alert_text)
-        else:
-            send_tg_message("ℹ️", "续期操作已执行", alert_text)
-    else:
-        print("ℹ️ 未检测到明确的提示框，可能续期操作未生效")
-        send_tg_message("ℹ️", "续期操作已执行", "未检测到明确提示")
+            send_tg_message("⏳", f"服务器 {label} 未到续期时间", alert_text)
+            return True
+        if any(kw in low for kw in ("renewed", "success", "extended")):
+            send_tg_message("✅", f"服务器 {label} 续期成功", alert_text)
+            return True
+        send_tg_message("⚠️", f"服务器 {label} 续期结果未确认", alert_text)
+        return False
+    print("⚠️ 未检测到明确的提示框，续期可能未生效")
+    _safe_screenshot(sb, f"renew_result_{label.lstrip('#')}.png")
+    send_tg_message("⚠️", f"服务器 {label} 续期结果未确认", "未检测到页面提示")
+    return False
 
-def renew_server(sb):
+def _renew_one(sb, href: str, label: str) -> bool:
+    sb.open(href)
+    time.sleep(5)
+    print(f"📄 当前页面: {sb.get_current_url()}")
+    if not _open_renew_modal(sb):
+        _safe_screenshot(sb, f"renew_modal_fail_{label.lstrip('#')}.png")
+        send_tg_message("❌", f"服务器 {label} 续期失败", "未能打开 Renew 弹窗")
+        return False
+    _submit_first_renew(sb)
+    _confirm_second_renew(sb)
+    return _check_renew_result(sb, label)
+
+def renew_server(sb) -> bool:
+    """对账号下所有服务器执行续期；全部成功（或未到期）返回 True"""
     print("\n" + "#" * 25)
     print("  开始自动续期流程")
     print("#" * 25)
-    if not _goto_server_detail(sb):
-        return
-    if not _open_renew_modal(sb):
-        return
-    _submit_first_renew(sb)
-    _confirm_second_renew(sb)
-    _check_renew_result(sb)
+    print("\n🖥️  正在查找服务器列表...")
+    time.sleep(5)
+    alert_text = _read_alert(sb)
+    if alert_text and "can't renew" in alert_text.lower():
+        print(f"ℹ️  页面顶部提示: {alert_text}")
+        send_tg_message("⏳", "未到续期时间", alert_text)
+        return True
+    hrefs = _collect_server_links(sb)
+    if not hrefs:
+        print("❌ 未找到 /servers/edit?id= 链接")
+        _safe_screenshot(sb, "servers_page_fail.png")
+        send_tg_message("❌", "续期失败", "未找到服务器链接")
+        return False
+    print(f"✅ 共找到 {len(hrefs)} 台服务器")
+    all_ok = True
+    for i, href in enumerate(hrefs, 1):
+        label = _server_label(href)
+        print(f"\n── 服务器 {i}/{len(hrefs)} {label} ──")
+        try:
+            ok = _renew_one(sb, href, label)
+        except Exception as e:
+            print(f"❌ 服务器 {label} 续期异常: {e}")
+            send_tg_message("❌", f"服务器 {label} 续期异常", str(e)[:200])
+            ok = False
+        all_ok = all_ok and ok
+    return all_ok
 
-def _run_account(sb_kwargs, email, pwd) -> bool:
+def _run_account(sb_kwargs, email, pwd):
+    """返回 (状态, 原因)。状态: ok / renew_failed（已登录，不再重试） / retry（可重试）。
+    这里不发登录失败通知，由 main() 在全部重试结束后统一发一条。"""
     global CURRENT_EMAIL
     CURRENT_EMAIL = email
     print("🚀 启动浏览器...")
@@ -602,20 +642,18 @@ def _run_account(sb_kwargs, email, pwd) -> bool:
         with SB(**sb_kwargs) as sb:
             try:
                 sb.open("https://api.ip.sb/ip")
-                print(f"📍  当前出口IP: {sb.get_text('body')}")
+                print(f"📍  当前出口IP: {mask_ip(sb.get_text('body'))}")
             except Exception:
                 pass
-            if login(sb, email, pwd):
-                renew_server(sb)
-                return True
-            else:
-                print("\n❌ 登录失败，终止该账号续期操作。")
-                send_tg_message("❌", "登录失败", "未知")
-                return False
+            if not login(sb, email, pwd):
+                print("\n❌ 登录失败，结束本次尝试。")
+                return "retry", "登录失败"
+            if renew_server(sb):
+                return "ok", ""
+            return "renew_failed", "续期未成功"
     except Exception as e:
-        print(f"\n❌ 账号 {email} 处理异常: {e}")
-        send_tg_message("❌", f"处理异常: {e}", "未知")
-        return False
+        print(f"\n❌ 账号 {mask_email(email)} 处理异常: {e}")
+        return "retry", f"处理异常: {str(e)[:200]}"
 
 def main():
     print("#" * 25)
@@ -634,26 +672,27 @@ def main():
         print("🌐 未使用代理，直连访问")
     print(f"👥 共 {len(ACCOUNTS)} 个账号待处理")
     ok_count = 0
-    max_attempts = int(os.environ.get("NODE_ATTEMPTS", "3"))
+    max_attempts = _env_int("NODE_ATTEMPTS", 3)
     for idx, acc in enumerate(ACCOUNTS, 1):
         email = acc["email"]
         pwd   = acc["password"]
+        masked = mask_email(email)
         print("\n" + "=" * 25)
-        print(f"  处理账号 {idx}/{len(ACCOUNTS)}: {email}")
+        print(f"  处理账号 {idx}/{len(ACCOUNTS)}: {masked}")
         print("=" * 25)
-        acc_ok = False
+        status, reason = "retry", ""
         for attempt in range(1, max_attempts + 1):
-            print(f"  ── 节点尝试 {attempt}/{max_attempts} ──")
-            if attempt > 1:
-                _restart_proxy()
-            if _run_account(sb_kwargs, email, pwd):
-                acc_ok = True
+            print(f"  ── 尝试 {attempt}/{max_attempts} ──")
+            status, reason = _run_account(sb_kwargs, email, pwd)
+            if status != "retry":
                 break
-        if acc_ok:
+        if status == "ok":
             ok_count += 1
+        elif status == "retry":
+            print(f"❌ 账号 {masked} 重试 {max_attempts} 次均失败: {reason}")
+            send_tg_message("❌", "登录失败", f"已重试 {max_attempts} 次，最后一次: {reason}")
         else:
-            print(f"❌ 账号 {email} 所有节点尝试均失败")
-            send_tg_message("❌", "节点尝试均失败", f"{max_attempts} 次不同代理节点")
+            print(f"❌ 账号 {masked} 已登录但续期未成功（详见上方各服务器通知）")
     print("\n" + "#" * 25)
     print(f"  全部账号处理完毕: {ok_count}/{len(ACCOUNTS)} 成功")
     print("#" * 25)
