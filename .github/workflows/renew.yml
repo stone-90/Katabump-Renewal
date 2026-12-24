@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-          pip install seleniumbase requests
+          pip install seleniumbase requests && pip show seleniumbase | grep -i ^Version; google-chrome --version || chromium --version || true
           seleniumbase install chromedriver
 
       - name: Start Proxy (sing-box)
@@ -46,7 +46,7 @@ jobs:
           python proxy_handler.py
           echo "Starting sing-box..."
           nohup ./sing-box run -c config.json > singbox.log 2>&1 &
-          sleep 24
+          sleep 5
           echo "--- singbox.log ---"
           cat singbox.log || true
           echo "--- health check ---"
@@ -86,5 +86,4 @@ jobs:
             *.png
             screenshots/
             singbox.log
-            config.json
           if-no-files-found: ignore
