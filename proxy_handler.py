@@ -396,7 +396,7 @@ def main():
     # If the base proxy is anytls and a pool.json exists, expand into
     # multiple node outbounds + a urltest group (auto-pick a reachable node).
     outbounds = [outbound, {"type": "direct", "tag": "direct"}]
-    if scheme == "anytls":
+    if False:  # pool expansion disabled: single self-hosted node from PROXY_URL
         pool = _load_pool()
         if pool:
             node_obs = _build_pool_outbounds(outbound, pool)
