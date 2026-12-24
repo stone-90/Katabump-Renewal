@@ -1,13 +1,13 @@
 # Katabump-Renewal
 
-基于 GitHub Actions + SeleniumBase 的 Katabump 自动续期脚本，支持多账号、可选代理与 Telegram 通知。
+基于 GitHub Actions + SeleniumBase 的 Katabump 自动续期脚本，支持多账号、多服务器、可选代理与 Telegram 通知。
 
 ## 1. 仓库结构
 
-- `/home/runner/work/Katabump-Renewal/Katabump-Renewal/main.py`：登录、验证、续期主逻辑
-- `/home/runner/work/Katabump-Renewal/Katabump-Renewal/proxy_handler.py`：解析 `PROXY_URL` 并生成 sing-box `config.json`
-- `/home/runner/work/Katabump-Renewal/Katabump-Renewal/.github/workflows/renew.yml`：定时/手动运行的工作流
-- `/home/runner/work/Katabump-Renewal/Katabump-Renewal/login.json.template`：账号 JSON 示例
+- `main.py`：登录、续期主逻辑
+- `proxy_handler.py`：解析 `PROXY_URL` 并生成 sing-box `config.json`
+- `.github/workflows/renew.yml`：定时/手动运行的工作流
+- `login.json.template`：账号 JSON 示例
 
 ---
 
@@ -34,29 +34,33 @@
 
 > 脚本会优先读取 `USERS_JSON`；若未配置，再回退到 `KATABUMP_EMAIL` / `KATABUMP_PASSWORD`。
 
-### 2.2 可选变量
+### 2.2 可选 Secrets
 
-- `PROXY_URL`：代理节点分享链接；配置后工作流会启动 sing-box，并通过 `http://127.0.0.1:8080` 出站
-- `格式示例:
-- `vmess：vmess://base64EncodedJSON
-- `vless：vless://uuid@host:port?security=tls&type=ws&...#name
-- `hy2：hy2://password@host:port?sni=xxx
-- `sock5：socks5://user:pass@host:port
-- 
+- `PROXY_URL`：代理节点分享链接；配置后工作流会启动 sing-box，并通过 `http://127.0.0.1:8080` 出站。支持格式：
+  - `socks5://user:pass@host:port`
+  - `http://user:pass@host:port` / `https://...`
+  - `vmess://base64EncodedJSON`
+  - `vless://uuid@host:port?security=tls&type=ws&...#name`
+  - `trojan://password@host:port?sni=xxx`
+  - `hy2://password@host:port?sni=xxx`（或 `hysteria2://`）
+  - `anytls://password@host:port?sni=xxx&fp=chrome`
+  - `tuic://uuid:password@host:port?sni=xxx&alpn=h3`
 - `TG_BOT_TOKEN`：Telegram Bot Token（通知可选）
 - `TG_CHAT_ID`：Telegram Chat ID（通知可选）
-- `NODE_ATTEMPTS`：每个账号的最大节点重试次数，默认 `3`
 
-### 2.3 工作流内部变量（无需手动配置）
+### 2.3 可选 Variables（`Settings -> Secrets and variables -> Actions -> Variables`）
 
-以下变量由工作流自动注入给脚本，不需要在 Secrets 中手动添加：
+- `NODE_ATTEMPTS`：每个账号登录失败时的最大尝试次数，默认 `3`（也兼容放在 Secrets 里）
+- `UPLOAD_ARTIFACTS`：设为 `true` 时，运行失败会上传截图和 `singbox.log`（保留 3 天）。**仓库公开时任何人都能下载 artifact，排错完请删除该变量。**
+
+### 2.4 工作流内部变量（无需手动配置）
 
 - `IS_PROXY`
 - `PROXY_SERVER`
 
 ---
 
-## 3. GitHub 部署教程（详细步骤）
+## 3. GitHub 部署教程
 
 ### 步骤 1：Fork 并启用 Actions
 
@@ -67,14 +71,8 @@
 
 1. 打开：`Settings -> Secrets and variables -> Actions`
 2. 点击 `New repository secret`，逐个添加：
-   - 必填（二选一）：
-     - `USERS_JSON`，或
-     - `KATABUMP_EMAIL` + `KATABUMP_PASSWORD`
-   - 可选：
-     - `PROXY_URL`
-     - `TG_BOT_TOKEN`
-     - `TG_CHAT_ID`
-     - `NODE_ATTEMPTS`（不填默认 3）
+   - 必填（二选一）：`USERS_JSON`，或 `KATABUMP_EMAIL` + `KATABUMP_PASSWORD`
+   - 可选：`PROXY_URL`、`TG_BOT_TOKEN`、`TG_CHAT_ID`
 
 ### 步骤 3：手动首次运行
 
@@ -85,17 +83,14 @@
 ### 步骤 4：定时运行
 
 - 当前默认定时：每天 UTC `00:00`（北京时间 `08:00`）。
-- 如需调整，编辑文件：
-  `/home/runner/work/Katabump-Renewal/Katabump-Renewal/.github/workflows/renew.yml`
-  中的 `cron` 表达式。
+- 如需调整，编辑 `.github/workflows/renew.yml` 中的 `cron` 表达式。
+- 注意：公开仓库 60 天无提交时，GitHub 会自动停用定时工作流，需要到 Actions 页手动重新启用。
 
-### 步骤 5：查看结果与排错文件
+### 步骤 5：查看结果与排错
 
-工作流会上传 `renew-artifacts`，常见文件包括：
-
-- `screenshots/` 与 `*.png`：页面截图
-- `singbox.log`：代理日志（启用代理时）
-- `config.json`：代理生成配置（启用代理时）
+- 工作流单次最长运行 25 分钟（`timeout-minutes`）。
+- 登录成功但任一服务器续期未确认成功时，工作流会标记为失败，并通过 Telegram 通知每台服务器的结果。
+- 需要截图排错时，临时设置 Variable `UPLOAD_ARTIFACTS=true`，失败后在运行页下载 `renew-artifacts`。
 
 ---
 
@@ -120,7 +115,7 @@ seleniumbase install chromedriver
 
 ```bash
 export USERS_JSON='[{"username":"user@example.com","password":"your_password"}]'
-python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/main.py
+python3 main.py
 ```
 
 #### 单账号示例
@@ -128,14 +123,14 @@ python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/main.py
 ```bash
 export KATABUMP_EMAIL='user@example.com'
 export KATABUMP_PASSWORD='your_password'
-python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/main.py
+python3 main.py
 ```
 
 #### 启用代理（可选）
 
 ```bash
 export PROXY_URL='你的代理链接'
-python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/proxy_handler.py
+python3 proxy_handler.py   # 生成 config.json，再用 sing-box 运行
 ```
 
 ---
@@ -145,12 +140,12 @@ python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/proxy_handler.py
 ### Q1：日志提示“未配置 USERS_JSON 或 KATABUMP_EMAIL/KATABUMP_PASSWORD”
 
 - 原因：账号变量未配置，或 JSON 格式错误。
-- 处理：优先检查 `USERS_JSON` 是否为合法 JSON 数组，且每项包含账号和密码。
+- 处理：检查 `USERS_JSON` 是否为合法 JSON 数组，且每项包含账号和密码。
 
 ### Q2：代理启动失败或连通性失败
 
 - 检查 `PROXY_URL` 是否有效。
-- 在 Actions Artifact 中下载 `singbox.log` 查看失败原因。
+- 失败时日志会输出 `singbox.log`（IP 已打码）；也可以临时开启 `UPLOAD_ARTIFACTS` 下载完整日志。
 
 ### Q3：没有收到 Telegram 通知
 
@@ -162,4 +157,5 @@ python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/proxy_handler.py
 ## 6. 安全建议
 
 - 所有账号和令牌仅放在 GitHub Secrets，不要写入仓库文件。
+- 公开仓库的 Actions 日志和 artifact 所有人可见：脚本已对邮箱和 IP 打码，artifact 默认不上传。
 - 建议先用测试账号验证流程，再切换正式账号。
