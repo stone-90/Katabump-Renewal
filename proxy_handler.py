@@ -9,6 +9,7 @@ Supported protocols:
   https://[user:pass@]host:port
   vless://uuid@host:port?security=tls&type=ws&...#name
   vmess://base64EncodedJSON
+  trojan://password@host:port?sni=xxx&type=ws&...
   hy2://password@host:port?sni=xxx&insecure=1
   hysteria2://password@host:port?sni=xxx
   anytls://password@host:port?sni=xxx&fp=chrome
@@ -321,45 +322,6 @@ def parse_tuic(parsed, params):
 # Main
 # ============================================================
 
-def _load_pool():
-    """Read pool.json (node topology, no passwords) if present."""
-    pool_file = os.environ.get("POOL_FILE", "pool.json")
-    if not os.path.exists(pool_file):
-        return []
-    with open(pool_file) as f:
-        data = json.load(f)
-    return [n for n in data if n.get("server") and n.get("port")]
-
-
-def _build_pool_outbounds(base_out, pool_nodes):
-    """Expand an anytls base outbound into one outbound per pool node.
-
-    All pool nodes share the same server domain + password; only port/SNI
-    differ. Password/fingerprint comes from the PROXY_URL credentials.
-    """
-    outbounds = []
-    for i, node in enumerate(pool_nodes, 1):
-        ob = json.loads(json.dumps(base_out))  # deep copy
-        ob["tag"] = f"node-{i}"
-        ob["server_port"] = int(node["port"])
-        if node.get("sni"):
-            ob.setdefault("tls", {}).setdefault("enabled", True)
-            ob["tls"]["server_name"] = node["sni"]
-        outbounds.append(ob)
-
-    outbounds.append(
-        {
-            "type": "urltest",
-            "tag": "proxy",
-            "outbounds": [f"node-{i}" for i in range(1, len(pool_nodes) + 1)],
-            "url": "https://www.gstatic.com/generate_204",
-            "interval": "30s",
-        }
-    )
-    outbounds.append({"type": "direct", "tag": "direct"})
-    return outbounds
-
-
 def main():
     proxy_url = os.environ.get("PROXY_URL", "").strip()
     if not proxy_url:
@@ -393,16 +355,7 @@ def main():
             print(f"Unsupported protocol: {scheme}")
             sys.exit(1)
 
-    # If the base proxy is anytls and a pool.json exists, expand into
-    # multiple node outbounds + a urltest group (auto-pick a reachable node).
     outbounds = [outbound, {"type": "direct", "tag": "direct"}]
-    if False:  # pool expansion disabled: single self-hosted node from PROXY_URL
-        pool = _load_pool()
-        if pool:
-            node_obs = _build_pool_outbounds(outbound, pool)
-            if node_obs:
-                outbounds = node_obs
-                print(f"  Pool mode: {len(pool)} nodes + urltest")
 
     config = {
         "log": {"level": "info", "timestamp": True},
@@ -422,11 +375,10 @@ def main():
     with open("config.json", "w") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
 
-    server = outbound.get("server", "N/A")
-    port = outbound.get("server_port", "N/A")
     print(f"sing-box config.json generated.")
     print(f"  Inbound: http://{LISTEN_HOST}:{LISTEN_PORT}")
-    print(f"  Outbound: {outbound['type']} -> {server}:{port}")
+    # Public repo: never print the proxy server address/port in Actions logs.
+    print(f"  Outbound: {outbound['type']} -> (server hidden)")
 
 
 if __name__ == "__main__":
