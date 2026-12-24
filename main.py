@@ -208,7 +208,8 @@ def _xdotool_click(x: int, y: int):
     except Exception:
         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
 
-def _restart_proxy():     return  # single self-hosted node: retry uses a fresh browser, no proxy restart
+def _restart_proxy():
+    return  # single self-hosted node: retry uses a fresh browser, no proxy restart
     if not os.path.exists("sing-box"):
         print("  （本环境无 sing-box 可执行文件，跳过代理节点切换）")
         return
