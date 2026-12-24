@@ -208,7 +208,7 @@ def _xdotool_click(x: int, y: int):
     except Exception:
         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
 
-def _restart_proxy():
+def _restart_proxy():     return  # single self-hosted node: retry uses a fresh browser, no proxy restart
     if not os.path.exists("sing-box"):
         print("  （本环境无 sing-box 可执行文件，跳过代理节点切换）")
         return
@@ -258,6 +258,13 @@ def _switch_to_turnstile_frame(sb):
     except Exception:
         return False
 
+def _safe_default_content(sb):
+    try:
+        sb.driver.switch_to.default_content()
+    except Exception:
+        pass
+
+
 def handle_turnstile(sb) -> bool:
     print("🔍 处理 Cloudflare Turnstile 验证...")
     time.sleep(2)
@@ -282,7 +289,7 @@ def handle_turnstile(sb) -> bool:
             if attempt < 2:
                 sb.uc_gui_click_captcha()
             else:
-                sb.uc_gui_click_cf(frame="iframe", retry=True, blind=True)
+                sb.uc_gui_click_captcha()
         except Exception as e:
             print(f"⚠️ [A] 调用异常: {e}")
         solved = False
@@ -333,7 +340,7 @@ def handle_turnstile(sb) -> bool:
         print(f"🖱️ [C] 第 {attempt + 1}/3 切入 iframe 尝试...")
         if not _switch_to_turnstile_frame(sb):
             print("  ⚠️ [C] 未找到 Turnstile iframe")
-            sb.driver.switch_to.default_content()
+            _safe_default_content(sb)
             time.sleep(2)
             continue
         try:
@@ -359,7 +366,7 @@ def handle_turnstile(sb) -> bool:
         except Exception as e:
             print(f"    ⚠️ [C] 异常: {e}")
         finally:
-            sb.driver.switch_to.default_content()
+            _safe_default_content(sb)
         solved = False
         for _ in range(6):
             time.sleep(1)
