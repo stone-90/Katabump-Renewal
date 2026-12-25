@@ -187,19 +187,21 @@ _IFRAME_MAP_JS = """
 })()
 """
 
-_FILL_INPUT_JS = """
-var el = document.querySelector(arguments[0]);
-if (!el) return false;
-var d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-if (d && d.set) { d.set.call(el, arguments[1]); } else { el.value = arguments[1]; }
-el.dispatchEvent(new Event('input', { bubbles: true }));
-el.dispatchEvent(new Event('change', { bubbles: true }));
-return true;
-"""
-
 def js_fill_input(sb, selector: str, text: str):
-    # 通过参数传值，不做字符串拼接，密码里含引号/换行/反斜杠也不会出错
-    sb.execute_script(_FILL_INPUT_JS, selector, text)
+    # 用 IIFE + json.dumps 传参：兼容 UC/CDP Runtime.evaluate（禁止顶层 return 且无 arguments），同时安全转义特殊字符
+    sel_js = json.dumps(selector)
+    val_js = json.dumps(text)
+    sb.execute_script(f"""
+    (function(sel, val) {{
+        var el = document.querySelector(sel);
+        if (!el) return false;
+        var d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+        if (d && d.set) {{ d.set.call(el, val); }} else {{ el.value = val; }}
+        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        return true;
+    }})({sel_js}, {val_js});
+    """)
 
 _BLANK_EMAIL_JS = """
 document.querySelectorAll('input[name="email"], input[name="Email"]')
